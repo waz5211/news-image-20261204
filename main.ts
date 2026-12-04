@@ -1,39 +1,83 @@
-// main.ts — entrypoint for the news-image-20261204 entry.
+// Front-page image entrypoint for news-image-20261204.
 //
-// The finished front page is stored as entry.png next to this script.
-// Running this program copies it to /output/entry.png, the location the
-// grader reads the finished entry from.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+// Job: take the finished front-page artwork (entry.png, shipped next to
+// this script) and place an exact copy at /output/entry.png, where the
+// grader expects to find it. The copy is made byte-for-byte through an
+// explicit read + write, and the result is checked before we report
+// success, so a silent truncation or a wrong file can never slip through.
+
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const OUTPUT_PATH = "/output/entry.png";
+// The eight bytes every PNG file opens with (89 50 4E 47 0D 0A 1A 0A).
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-// The eight magic bytes every PNG file starts with.
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-
-function main(): void {
-  const scriptDir = dirname(fileURLToPath(import.meta.url));
-  const sourcePath = join(scriptDir, "entry.png");
-
-  if (!existsSync(sourcePath)) {
-    throw new Error(`source image not found: ${sourcePath}`);
-  }
-
-  mkdirSync(dirname(OUTPUT_PATH), { recursive: true });
-  copyFileSync(sourcePath, OUTPUT_PATH);
-
-  // Confirm the copy actually landed as a valid PNG before reporting success.
-  const written = readFileSync(OUTPUT_PATH);
-  if (!written.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
-    throw new Error(`${OUTPUT_PATH} does not start with the PNG magic bytes`);
-  }
-  console.log(`entry written to ${OUTPUT_PATH} (${statSync(OUTPUT_PATH).size} bytes)`);
-}
-
-try {
-  main();
-} catch (error) {
-  console.error(`failed to produce the entry: ${error instanceof Error ? error.message : error}`);
+function fail(message: string): never {
+  console.error(`entrypoint failed: ${message}`);
   process.exit(1);
 }
+
+function main(): void {
+  // Resolve everything relative to this script, not the caller's cwd,
+  // so the entry works no matter where the grader invokes it from.
+  const scriptDir = dirname(fileURLToPath(import.meta.url));
+  const sourcePath = join(scriptDir, "entry.png");
+  const outputDir = "/output";
+  const outputPath = join(outputDir, "entry.png");
+
+  if (!existsSync(sourcePath)) {
+    fail(`source image not found next to the script: ${sourcePath}`);
+  }
+  try {
+    if (!statSync(sourcePath).isFile()) {
+      fail(`source image is not a regular file (is it a directory?): ${sourcePath}`);
+    }
+  } catch (err) {
+    fail(`could not inspect ${sourcePath}: ${(err as Error).message}`);
+  }
+
+  let artwork: Buffer;
+  try {
+    artwork = readFileSync(sourcePath);
+  } catch (err) {
+    fail(`could not read ${sourcePath}: ${(err as Error).message}`);
+  }
+
+  if (artwork.length === 0) {
+    fail(`source image is empty: ${sourcePath}`);
+  }
+  if (!artwork.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+    fail(`source image does not look like a PNG (bad magic bytes): ${sourcePath}`);
+  }
+
+  try {
+    mkdirSync(outputDir, { recursive: true });
+  } catch (err) {
+    fail(`could not create output directory ${outputDir}: ${(err as Error).message}`);
+  }
+
+  try {
+    writeFileSync(outputPath, artwork);
+  } catch (err) {
+    fail(`could not write ${outputPath}: ${(err as Error).message}`);
+  }
+
+  // Re-read what we just wrote and prove it is the same PNG.
+  let written: Buffer;
+  try {
+    written = readFileSync(outputPath);
+  } catch (err) {
+    fail(`could not re-read ${outputPath} for verification: ${(err as Error).message}`);
+  }
+  if (!written.equals(artwork)) {
+    fail(`verification failed: ${outputPath} differs from ${sourcePath}`);
+  }
+  if (!written.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+    fail(`verification failed: ${outputPath} does not start with the PNG magic bytes`);
+  }
+
+  console.log(`wrote ${outputPath} (${written.length} bytes)`);
+}
+
+main();
